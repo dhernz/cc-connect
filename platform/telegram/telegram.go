@@ -112,6 +112,7 @@ type Platform struct {
 	shareSessionInChannel bool
 	enableReactions       bool
 	progressStyle         string // "legacy" | "compact" — telegram has no rich card, so "card" is mapped to "compact"
+	collapseReplies       bool   // wrap long replies in a collapsible block (default true)
 	httpClient            *http.Client
 
 	mu                  sync.RWMutex
@@ -183,6 +184,13 @@ func New(opts map[string]any) (core.Platform, error) {
 		}
 	}
 
+	// collapse_replies = false sends replies as plain messages instead of
+	// wrapping long ones in a collapsible "Details" / expandable block.
+	collapseReplies := true
+	if v, ok := opts["collapse_replies"].(bool); ok {
+		collapseReplies = v
+	}
+
 	return &Platform{
 		token:                 token,
 		allowFrom:             allowFrom,
@@ -190,11 +198,30 @@ func New(opts map[string]any) (core.Platform, error) {
 		shareSessionInChannel: shareSessionInChannel,
 		enableReactions:       enableReactions,
 		progressStyle:         progressStyle,
+		collapseReplies:       collapseReplies,
 		httpClient:            httpClient,
 	}, nil
 }
 
 func (p *Platform) Name() string { return "telegram" }
+
+// formatRichMarkdown prepares markdown for sendRichMessage. With
+// collapse_replies = false the text is sent as-is, without a <details> wrapper.
+func (p *Platform) formatRichMarkdown(md string) string {
+	if !p.collapseReplies {
+		return strings.TrimSpace(md)
+	}
+	return core.FormatSmartTelegramRichMarkdown(md)
+}
+
+// formatHTML converts markdown to Telegram HTML for the sendMessage fallback.
+// With collapse_replies = false no <blockquote expandable> wrapper is added.
+func (p *Platform) formatHTML(md string) string {
+	if !p.collapseReplies {
+		return strings.TrimSpace(core.MarkdownToSimpleHTML(md))
+	}
+	return core.FormatSmartTelegramHTML(md)
+}
 
 // ProgressStyle reports the streaming-progress style for this platform.
 //
@@ -1135,7 +1162,7 @@ type editRichMessageParams struct {
 
 func (p *Platform) sendRichMessage(ctx context.Context, chatID any, threadID int, replyMsgID int, content string, markup *models.InlineKeyboardMarkup) (*models.Message, error) {
 	cleanMd := core.StripANSI(content)
-	cleanMd = core.FormatSmartTelegramRichMarkdown(cleanMd)
+	cleanMd = p.formatRichMarkdown(cleanMd)
 	isRTL := core.IsRTL(cleanMd)
 
 	var replyParams *models.ReplyParameters
@@ -1201,7 +1228,7 @@ func (p *Platform) sendRichMessage(ctx context.Context, chatID any, threadID int
 
 func (p *Platform) editRichMessage(ctx context.Context, chatID any, messageID int, content string, markup *models.InlineKeyboardMarkup) (*models.Message, error) {
 	cleanMd := core.StripANSI(content)
-	cleanMd = core.FormatSmartTelegramRichMarkdown(cleanMd)
+	cleanMd = p.formatRichMarkdown(cleanMd)
 	isRTL := core.IsRTL(cleanMd)
 
 	payload := editRichMessageParams{
@@ -1280,7 +1307,7 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 		return err
 	}
 
-	html := core.FormatSmartTelegramHTML(content)
+	html := p.formatHTML(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
@@ -1336,7 +1363,7 @@ func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
 		return err
 	}
 
-	html := core.FormatSmartTelegramHTML(content)
+	html := p.formatHTML(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
@@ -1540,7 +1567,7 @@ func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string
 		return err
 	}
 
-	html := core.FormatSmartTelegramHTML(content)
+	html := p.formatHTML(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
@@ -1685,7 +1712,7 @@ func (p *Platform) SendPreviewStart(ctx context.Context, rctx any, content strin
 		return nil, err
 	}
 
-	html := core.FormatSmartTelegramHTML(content)
+	html := p.formatHTML(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
@@ -1744,7 +1771,7 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 		return err
 	}
 
-	html := core.FormatSmartTelegramHTML(content)
+	html := p.formatHTML(content)
 	slog.Debug("telegram: UpdateMessage",
 		"content_len", len(content), "html_len", len(html),
 		"content_prefix", truncateForLog(content, 80),
